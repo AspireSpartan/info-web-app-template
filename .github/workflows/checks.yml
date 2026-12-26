@@ -1,0 +1,80 @@
+name: Checks
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+jobs:
+  app:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest] # The app runs on people's own computers
+        php: ['8.2', '8.4']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_sqlite, sqlite3, fileinfo, mbstring
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: composer setup --no-interaction # The same command that the README gives
+      - run: composer audit
+      - run: npm audit
+      - run: composer lint
+      - run: composer test
+
+  databases:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: info_web_app
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping -ppassword" --health-interval=5s --health-timeout=5s --health-retries=20
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: info_web_app
+          POSTGRES_PASSWORD: password
+        ports: ['5432:5432']
+        options: --health-cmd=pg_isready --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      MYSQL_PASSWORD: password
+      PGSQL_PASSWORD: password
+      # Supabase is PostgreSQL, so a second database there stands in for it.
+      SUPABASE_HOST: 127.0.0.1
+      SUPABASE_USERNAME: postgres
+      SUPABASE_PASSWORD: password
+      SUPABASE_SSLMODE: disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, pdo_mysql, pdo_pgsql
+          coverage: none
+      - run: composer install --no-interaction
+      - run: php artisan app:prepare
+      - run: php artisan test
+        env:
+          DB_CONNECTION: mysql
+      - run: php artisan test
+        env:
+          DB_CONNECTION: pgsql
+      - name: Move a filled site through every database
+        run: |
+          php artisan app:sample-data
+          php artisan db:wipe --database=mysql --force
+          php artisan db:wipe --database=pgsql --force
+          for database in mysql pgsql supabase; do
+            php artisan app:use-database "$database" --copy
+          done
